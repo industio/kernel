@@ -1021,6 +1021,13 @@ int serial8250_register_8250_port(const struct uart_8250_port *up)
 		uart->rs485_stop_tx	= up->rs485_stop_tx;
 		uart->lsr_save_mask	= up->lsr_save_mask;
 		uart->dma		= up->dma;
+
+		#if RS485_USE_GPIO_CTRL
+		uart->txen_gpio = up->txen_gpio;
+		uart->txen_delay_after_send = up->txen_delay_after_send;
+		uart->tx_status = RS485_TX_IDLE;
+		#endif
+
 #ifdef CONFIG_ARCH_ROCKCHIP
 		uart->port.line		= up->port.line;
 #endif
@@ -1146,7 +1153,9 @@ void serial8250_unregister_port(int line)
 	struct uart_8250_port *uart = &serial8250_ports[line];
 
 	mutex_lock(&serial_mutex);
-
+#if RS485_USE_GPIO_CTRL
+	serial8250_485_hrtimer_destroy(uart);
+#endif	
 	if (uart->em485) {
 		unsigned long flags;
 

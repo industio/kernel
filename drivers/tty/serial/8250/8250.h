@@ -94,6 +94,7 @@ struct serial8250_config {
 #define UART_BUG_TXEN	BIT(1)	/* UART has buggy TX IIR status */
 #define UART_BUG_NOMSR	BIT(2)	/* UART has buggy MSR status bits (Au1x00) */
 #define UART_BUG_THRE	BIT(3)	/* UART has buggy THRE reassertion */
+#define UART_BUG_PARITY	BIT(4)	/* UART mishandles parity if FIFO enabled */
 #define UART_BUG_TXRACE	BIT(5)	/* UART Tx fails to set remote DR */
 
 
@@ -202,6 +203,11 @@ static inline bool serial8250_clear_THRI(struct uart_8250_port *up)
 	serial_out(up, UART_IER, up->ier);
 	return true;
 }
+
+#if RS485_USE_GPIO_CTRL
+int serial8250_485_hrtimer_init(struct uart_8250_port *p);
+void serial8250_485_hrtimer_destroy(struct uart_8250_port *p);
+#endif
 
 struct uart_8250_port *serial8250_get_port(int line);
 

@@ -150,6 +150,5 @@
 #define PDM_V2_GAIN_CTRL_SHIFT		1
 #define PDM_V2_GAIN_CTRL_MIN		0
 #define PDM_V2_GAIN_CTRL_MAX		0x7f
-#define PDM_V2_GAIN_CTRL_0DB		(175 << 0)
 
 #endif

@@ -181,12 +181,12 @@ static u32 rkvdec2_3568_hack_link[] = {
 	0x00000000, /* 0x043c */
 };
 
-static void rkvdec2_3568_hack_fix_link(void *buf)
+void rkvdec2_3568_hack_fix_link(void *buf)
 {
 	memcpy(buf, rkvdec2_3568_hack_link, sizeof(rkvdec2_3568_hack_link));
 }
 
-static void rkvdec2_link_hack_data_setup(struct mpp_dma_buffer *fix)
+void rkvdec2_link_hack_data_setup(struct mpp_dma_buffer *fix)
 {
 	u32 iova = fix->iova;
 	u32 i;

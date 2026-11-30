@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * techpoint lib
+ * techpoint techpoint lib
  *
- * Copyright (C) 2023 Rockchip Electronics Co., Ltd.
+ * Copyright (C) 2021 Rockchip Electronics Co., Ltd.
  */
 
 #include "techpoint_tp9930.h"
@@ -355,7 +355,7 @@ static struct techpoint_video_modes supported_modes[] = {
 	 .link_freq_value = TP9930_LINK_FREQ_297M,
 	 .common_reg_list = common_setting_148M_1080p_25fps_regs,
 	 .common_reg_size = ARRAY_SIZE(common_setting_148M_1080p_25fps_regs),
-	 },
+	  },
 	{
 	 .bus_fmt = MEDIA_BUS_FMT_UYVY8_2X8,
 	 .width = 1920,
@@ -367,7 +367,7 @@ static struct techpoint_video_modes supported_modes[] = {
 	 .link_freq_value = TP9930_LINK_FREQ_297M,
 	 .common_reg_list = common_setting_148M_1080p_30fps_regs,
 	 .common_reg_size = ARRAY_SIZE(common_setting_148M_1080p_30fps_regs),
-	 },
+	  },
 #endif
 	{
 	 .bus_fmt = MEDIA_BUS_FMT_UYVY8_2X8,
@@ -380,7 +380,7 @@ static struct techpoint_video_modes supported_modes[] = {
 	 .link_freq_value = TP9930_LINK_FREQ_148M5,
 	 .common_reg_list = common_setting_148M_720p_25fps_regs,
 	 .common_reg_size = ARRAY_SIZE(common_setting_148M_720p_25fps_regs),
-	 },
+	  },
 	{
 	 .bus_fmt = MEDIA_BUS_FMT_UYVY8_2X8,
 	 .width = 1280,
@@ -392,7 +392,7 @@ static struct techpoint_video_modes supported_modes[] = {
 	 .link_freq_value = TP9930_LINK_FREQ_148M5,
 	 .common_reg_list = common_setting_148M_720p_30fps_regs,
 	 .common_reg_size = ARRAY_SIZE(common_setting_148M_720p_30fps_regs),
-	}
+	  }
 };
 
 int tp9930_initialize(struct techpoint *techpoint)
@@ -423,7 +423,7 @@ int tp9930_do_reset_pll(struct i2c_client *client)
 
 	techpoint_read_reg(client, 0xf4, &val_0xf4);
 	techpoint_write_reg(client, 0xf4, val_0xf4 | 0x80);
-	usleep_range(10000, 12000);
+	msleep(10);
 
 	techpoint_write_reg(client, 0x43, val_0x43);
 	techpoint_write_reg(client, 0x44, val_0x44);
@@ -453,11 +453,16 @@ int tp9930_pll_reset(struct i2c_client *client)
 	techpoint_write_reg(client, 0x40, 0x00);
 
 #if DEF_1080P
-// 25FPS
+#if 1				// 25FPS
 	techpoint_write_reg(client, 0x44, 0x07);
 	techpoint_write_reg(client, 0x43, 0x17);
 	techpoint_write_reg(client, 0x45, 0x09);
 	techpoint_write_reg(client, 0xf4, 0xa0);
+#else
+	techpoint_write_reg(client, 0x44, 0x17);
+	techpoint_write_reg(client, 0x43, 0x12);
+	techpoint_write_reg(client, 0x45, 0x09);
+#endif
 #else
 	techpoint_write_reg(client, 0x44, 0x17);
 	techpoint_write_reg(client, 0x43, 0x17);
@@ -482,30 +487,29 @@ int tp9930_set_decoder_mode(struct i2c_client *client, int ch, int status)
 	return 0;
 }
 
-int tp9930_get_channel_input_status(struct techpoint *techpoint, u8 ch)
+int tp9930_get_channel_input_status(struct i2c_client *client, u8 ch)
 {
-	struct i2c_client *client = techpoint->client;
 	u8 val = 0;
 
-	mutex_lock(&techpoint->mutex);
 	techpoint_write_reg(client, PAGE_REG, ch);
 	techpoint_read_reg(client, INPUT_STATUS_REG, &val);
-	mutex_unlock(&techpoint->mutex);
 	dev_dbg(&client->dev, "input_status ch %d : %x\n", ch, val);
 
-// inaccuracy
+#if 0				// inaccuracy
+	return (val & INPUT_STATUS_MASK) ? 0 : 1;
+#else
 	return (val == INPUT_STATUS_MATCH) ? 1 : 0;
+#endif
 }
 
-int tp9930_get_all_input_status(struct techpoint *techpoint, u8 *detect_status)
+int tp9930_get_all_input_status(struct i2c_client *client, u8 *detect_status)
 {
-	struct i2c_client *client = techpoint->client;
 	u8 val = 0, i;
 
 	for (i = 0; i < PAD_MAX; i++) {
 		techpoint_write_reg(client, PAGE_REG, i);
 		techpoint_read_reg(client, INPUT_STATUS_REG, &val);
-		detect_status[i] = tp9930_get_channel_input_status(techpoint, i);
+		detect_status[i] = tp9930_get_channel_input_status(client, i);
 	}
 
 	return 0;
@@ -532,10 +536,10 @@ int tp9930_set_channel_reso(struct i2c_client *client, int ch,
 	default:
 #if DEF_1080P
 		dev_err(&client->dev,
-			"set channel %d is not supported, default 1080P_25, TBD", ch);
+			"set channel %d UNSUPPORT, default 1080P_25, TBD", ch);
 #else
 		dev_err(&client->dev,
-			"set channel %d is not supported, default 720P_25, TBD", ch);
+			"set channel %d UNSUPPORT, default 720P_25, TBD", ch);
 #endif
 		break;
 	}
@@ -556,27 +560,32 @@ int tp9930_get_channel_reso(struct i2c_client *client, int ch)
 	case TP9930_CVSTD_1080P_30:
 		dev_err(&client->dev, "detect channel %d 1080P_30", ch);
 		return TECHPOINT_S_RESO_1080P_30;
+		break;
 	case TP9930_CVSTD_1080P_25:
 		dev_err(&client->dev, "detect channel %d 1080P_25", ch);
 		return TECHPOINT_S_RESO_1080P_25;
+		break;
 	case TP9930_CVSTD_720P_30:
 		dev_err(&client->dev, "detect channel %d 720P_30", ch);
 		return TECHPOINT_S_RESO_720P_30;
+		break;
 	case TP9930_CVSTD_720P_25:
 		dev_err(&client->dev, "detect channel %d 720P_25", ch);
 		return TECHPOINT_S_RESO_720P_25;
+		break;
 	case TP9930_CVSTD_720P_60:
 	case TP9930_CVSTD_720P_50:
 	default:
 #if DEF_1080P
 		dev_err(&client->dev,
-			"detect channel %d is not supported, default 1080P_25", ch);
+			"detect channel %d UNSUPPORT, default 1080P_25", ch);
 		return TECHPOINT_S_RESO_1080P_25;
 #else
 		dev_err(&client->dev,
-			"detect channel %d is not supported, default 720P_25", ch);
+			"detect channel %d UNSUPPORT, default 720P_25", ch);
 		return TECHPOINT_S_RESO_720P_25;
 #endif
+		break;
 	}
 
 	return reso;

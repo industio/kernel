@@ -1,0 +1,80 @@
+#include "rk3576-pinctrl.dtsi"
+
+&spi0 {
+        status = "okay";
+        max-freq = <50000000>; 
+        pinctrl-names = "default", "high_speed";
+        pinctrl-0 = <&spi0m0_csn0 &spi0m0_csn1 &spi0m0_pins>;
+        spi_dev@0 {
+                compatible = "rockchip,spidev";
+                reg = <0>;
+                spi-max-frequency = <50000000>;
+                spi-lsb-first;
+        };
+
+        spi_dev@1 {
+                compatible = "rockchip,spidev";
+                reg = <1>;
+                spi-max-frequency = <50000000>;
+                spi-lsb-first;
+        };
+};
+
+&i2c4 {
+	status = "okay";
+	pinctrl-0 = <&i2c4m2_xfer>;
+};
+
+&i2c7 {
+	status = "okay";
+	pinctrl-0 = <&i2c7m1_xfer>;
+};
+
+//uart1 -> gpio
+&uart1 {
+	status = "disabled";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1m1_xfer &uart1m1_rtsn &uart1m1_ctsn>;
+};
+
+//uart7 rts cts -> gpio
+&uart7 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart7m0_xfer>;
+};
+
+//uart5 -> gpio
+&uart5 {
+	status = "disabled";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart5m1_xfer>;
+};
+
+//sai2 -> gpio
+&sai2 {
+	status = "disabled";
+	pinctrl-names = "default";
+	pinctrl-0 = <&sai2m0_lrck
+				&sai2m0_sclk
+				&sai2m0_sdi
+				&sai2m0_sdo>;
+};
+
+//can0 -> gpio
+&can0 {
+	assigned-clocks = <&cru CLK_CAN0>;
+	assigned-clock-rates = <200000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&can0m2_pins>;
+	status = "disabled";
+};
+
+//can1 -> gpio
+&can1 {
+	assigned-clocks = <&cru CLK_CAN1>;
+	assigned-clock-rates = <200000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&can1m3_pins>;
+	status = "disabled";
+};

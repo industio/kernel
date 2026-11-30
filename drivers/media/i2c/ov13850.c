@@ -911,10 +911,10 @@ static void ov13850_get_module_inf(struct ov13850 *ov13850,
 				   struct rkmodule_inf *inf)
 {
 	memset(inf, 0, sizeof(*inf));
-	strscpy(inf->base.sensor, OV13850_NAME, sizeof(inf->base.sensor));
-	strscpy(inf->base.module, ov13850->module_name,
+	strlcpy(inf->base.sensor, OV13850_NAME, sizeof(inf->base.sensor));
+	strlcpy(inf->base.module, ov13850->module_name,
 		sizeof(inf->base.module));
-	strscpy(inf->base.lens, ov13850->len_name, sizeof(inf->base.lens));
+	strlcpy(inf->base.lens, ov13850->len_name, sizeof(inf->base.lens));
 }
 
 static long ov13850_ioctl(struct v4l2_subdev *sd, unsigned int cmd, void *arg)

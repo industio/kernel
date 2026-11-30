@@ -44,6 +44,8 @@
 #define CHIP_ID_H_REG		0xFE
 #define CHIP_ID_L_REG		0xFF
 
+#define TECHPOINT_CHANNEL_NUMS                        "channel_nums"
+
 #define INPUT_STATUS_MASK	0x80
 
 enum techpoint_chips {

@@ -745,10 +745,10 @@ static void gc032a_get_module_inf(struct gc032a *gc032a,
 				  struct rkmodule_inf *inf)
 {
 	memset(inf, 0, sizeof(*inf));
-	strscpy(inf->base.sensor, DRIVER_NAME, sizeof(inf->base.sensor));
-	strscpy(inf->base.module, gc032a->module_name,
+	strlcpy(inf->base.sensor, DRIVER_NAME, sizeof(inf->base.sensor));
+	strlcpy(inf->base.module, gc032a->module_name,
 		sizeof(inf->base.module));
-	strscpy(inf->base.lens, gc032a->len_name, sizeof(inf->base.lens));
+	strlcpy(inf->base.lens, gc032a->len_name, sizeof(inf->base.lens));
 }
 
 static long gc032a_ioctl(struct v4l2_subdev *sd, unsigned int cmd, void *arg)

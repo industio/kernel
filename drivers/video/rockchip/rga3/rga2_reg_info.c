@@ -133,22 +133,6 @@ static void rga2_scale_down_bilinear_protect(u32 *param_fix, u32 *src_fix,
 	*src_fix = final_steps + 1;
 }
 
-static void rag2_scale_down_average_protect(u32 *param_fix, u32 param,
-					    u32 src, u32 dst)
-{
-	/* division Loss */
-	param = param + 1;
-
-	/*
-	 *   Ensure that the (src - 1) drop point is to the left of the last
-	 * point of the dst.
-	 */
-	while ((param * (src - 1)) > (dst << 16))
-		param--;
-
-	*param_fix = param;
-}
-
 static void RGA2_reg_get_param(unsigned char *base, struct rga2_req *msg)
 {
 	u32 *bRGA_SRC_X_FACTOR;
@@ -198,8 +182,7 @@ static void RGA2_reg_get_param(unsigned char *base, struct rga2_req *msg)
 				((*bRGA_SRC_ACT_INFO & (~m_RGA2_SRC_ACT_INFO_SW_SRC_ACT_WIDTH)) |
 				s_RGA2_SRC_ACT_INFO_SW_SRC_ACT_WIDTH((src_fix - 1)));
 		} else {
-			param_x = (dw << 16) / sw;
-			rag2_scale_down_average_protect(&param_x, param_x, sw, dw);
+			param_x = ((dw << 16) + (sw / 2)) / sw;
 
 			*bRGA_SRC_X_FACTOR |= ((param_x & 0xffff) << 0);
 		}
@@ -236,8 +219,7 @@ static void RGA2_reg_get_param(unsigned char *base, struct rga2_req *msg)
 				((*bRGA_SRC_ACT_INFO & (~m_RGA2_SRC_ACT_INFO_SW_SRC_ACT_HEIGHT)) |
 				s_RGA2_SRC_ACT_INFO_SW_SRC_ACT_HEIGHT((src_fix - 1)));
 		} else {
-			param_y = (dh << 16) / sh;
-			rag2_scale_down_average_protect(&param_y, param_y, sh, dh);
+			param_y = ((dh << 16) + (sh / 2)) / sh;
 
 			*bRGA_SRC_Y_FACTOR |= ((param_y & 0xffff) << 0);
 		}
@@ -2757,20 +2739,24 @@ static int rga2_check_param(struct rga_job *job,
 static int rga2_align_check(struct rga_job *job, struct rga2_req *req)
 {
 	if (rga_is_yuv10bit_format(req->src.format))
-		if ((req->src.x_offset % 2) || (req->src.y_offset % 2) ||
-		    (req->src.act_w % 2) || (req->src.act_w % 2))
+		if ((req->src.vir_w % 16) || (req->src.x_offset % 2) ||
+			(req->src.act_w % 2) || (req->src.y_offset % 2) ||
+			(req->src.act_h % 2) || (req->src.vir_h % 2))
 			rga_job_log(job, "err src wstride, 10bit yuv\n");
 	if (rga_is_yuv10bit_format(req->dst.format))
-		if ((req->dst.x_offset % 2) || (req->dst.y_offset % 2) ||
-		    (req->dst.act_w % 2) || (req->dst.act_w % 2))
+		if ((req->dst.vir_w % 16) || (req->dst.x_offset % 2) ||
+			(req->dst.act_w % 2) || (req->dst.y_offset % 2) ||
+			(req->dst.act_h % 2) || (req->dst.vir_h % 2))
 			rga_job_log(job, "err dst wstride, 10bit yuv\n");
 	if (rga_is_yuv8bit_format(req->src.format))
-		if ((req->src.x_offset % 2) || (req->src.y_offset % 2) ||
-		    (req->src.act_w % 2) || (req->src.act_w % 2))
+		if ((req->src.vir_w % 4) || (req->src.x_offset % 2) ||
+			(req->src.act_w % 2) || (req->src.y_offset % 2) ||
+			(req->src.act_h % 2) || (req->src.vir_h % 2))
 			rga_job_log(job, "err src wstride, 8bit yuv\n");
 	if (rga_is_yuv8bit_format(req->dst.format))
-		if ((req->dst.x_offset % 2) || (req->dst.y_offset % 2) ||
-		    (req->dst.act_w % 2) || (req->dst.act_w % 2))
+		if ((req->dst.vir_w % 4) || (req->dst.x_offset % 2) ||
+			(req->dst.act_w % 2) || (req->dst.y_offset % 2) ||
+			(req->dst.act_h % 2) || (req->dst.vir_h % 2))
 			rga_job_log(job, "err dst wstride, 8bit yuv\n");
 
 	return 0;
@@ -3267,12 +3253,6 @@ static int rga2_isr_thread(struct rga_job *job, struct rga_scheduler_t *schedule
 			job->ret = -EFAULT;
 		} else if (job->intr_status & m_RGA2_INT_MMU_INT_FLAG) {
 			rga_job_err(job, "mmu failed, please check size of the buffer or whether the buffer has been freed.\n");
-			job->ret = -EACCES;
-		} else if (job->intr_status & m_RGA2_INT_SCL_ERROR_INTR) {
-			rga_job_err(job, "scale failed, check scale config or formula.\n");
-			job->ret = -EACCES;
-		} else if (job->intr_status & m_RGA2_INT_FBCIN_DEC_ERROR) {
-			rga_job_err(job, "FBC decode failed, please check if the source data is FBC data.\n");
 			job->ret = -EACCES;
 		}
 

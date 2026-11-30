@@ -11,6 +11,17 @@
 #include <linux/serial_reg.h>
 #include <linux/platform_device.h>
 
+
+#define RS485_USE_GPIO_CTRL 1
+
+enum RS485_TX_STATE
+{
+    RS485_TX_IDLE = 0,	
+	RS485_TX_SENDING,	
+	RS485_TX_DELAYING,	
+	RS485_TX_STOPING,	
+};
+
 /*
  * This is the platform device platform_data structure
  */
@@ -98,6 +109,7 @@ struct uart_8250_port {
 	struct list_head	list;		/* ports on this IRQ */
 	u32			capabilities;	/* port capabilities */
 	unsigned short		bugs;		/* port bugs */
+	bool			fifo_bug;	/* min RX trigger if enabled */
 	unsigned int		tx_loadsz;	/* transmit fifo load size */
 	unsigned char		acr;
 	unsigned char		fcr;
@@ -114,6 +126,14 @@ struct uart_8250_port {
 						 */
 	unsigned char		probe;
 	struct mctrl_gpios	*gpios;
+	
+	#if RS485_USE_GPIO_CTRL
+	unsigned int		txen_gpio;
+	unsigned int 		txen_delay_after_send;
+	volatile unsigned int 		tx_status;
+	struct hrtimer rs485_stop_tx_timer;
+	#endif
+	
 #define UART_PROBE_RSA	(1 << 0)
 
 	/*

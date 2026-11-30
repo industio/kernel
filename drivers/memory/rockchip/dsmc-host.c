@@ -113,8 +113,7 @@ static const struct of_device_id dsmc_of_match[] = {
 	{
 		.compatible = "rockchip,rk3576-dsmc", .data = rk3576_dsmc_platform_init
 	},
-#endif
-#if IS_ENABLED(CONFIG_CPU_RK3506)
+#elif IS_ENABLED(CONFIG_CPU_RK3506)
 	{
 		.compatible = "rockchip,rk3506-dsmc", .data = rk3506_dsmc_platform_init
 	},

@@ -2,7 +2,7 @@
 /*
  * techpoint v4l2 driver
  *
- * Copyright (C) 2023 Rockchip Electronics Co., Ltd.
+ * Copyright (C) 2021 Rockchip Electronics Co., Ltd.
  *
  */
 
@@ -98,6 +98,12 @@ static int techpoint_analyze_dts(struct techpoint *techpoint)
 	if (ret)
 		techpoint->xvclk_freq_value = 27000000;
 
+	//ret = of_property_read_u32(node, TECHPOINT_CHANNEL_NUMS,
+	//			   &techpoint->channel_nums);
+	//if (ret)
+	//	techpoint->channel_nums = 4;
+
+
 	endpoint = of_graph_get_next_endpoint(dev->of_node, NULL);
 	if (!endpoint) {
 		dev_err(dev, "Failed to get endpoint\n");
@@ -110,6 +116,8 @@ static int techpoint_analyze_dts(struct techpoint *techpoint)
 		dev_err(dev, " Get mipi lane num failed!, set default 4\n");
 	}
 	techpoint->data_lanes = rval;
+
+
 
 	techpoint->xvclk = devm_clk_get(dev, "xvclk");
 	if (IS_ERR(techpoint->xvclk)) {
@@ -127,7 +135,7 @@ static int techpoint_analyze_dts(struct techpoint *techpoint)
 	ret =
 	    regulator_bulk_enable(TECHPOINT_NUM_SUPPLIES, techpoint->supplies);
 	if (ret < 0)
-		dev_warn(dev, "Failed to enable regulators\n");
+		dev_err(dev, "Failed to enable regulators\n");
 
 	techpoint->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(techpoint->reset_gpio))
@@ -141,15 +149,15 @@ static int techpoint_analyze_dts(struct techpoint *techpoint)
 		    pinctrl_lookup_state(techpoint->pinctrl,
 					 OF_CAMERA_PINCTRL_STATE_DEFAULT);
 		if (IS_ERR(techpoint->pins_default))
-			dev_warn(dev, "could not get default pinstate\n");
+			dev_info(dev, "could not get default pinstate\n");
 
 		techpoint->pins_sleep =
 		    pinctrl_lookup_state(techpoint->pinctrl,
 					 OF_CAMERA_PINCTRL_STATE_SLEEP);
 		if (IS_ERR(techpoint->pins_sleep))
-			dev_warn(dev, "could not get sleep pinstate\n");
+			dev_info(dev, "could not get sleep pinstate\n");
 	} else {
-		dev_warn(dev, "no pinctrl\n");
+		dev_info(dev, "no pinctrl\n");
 	}
 
 	return 0;
@@ -218,6 +226,8 @@ static int __techpoint_power_on(struct techpoint *techpoint)
 	int ret;
 	struct device *dev = &techpoint->client->dev;
 
+	dev_dbg(dev, "%s\n", __func__);
+
 	if (!IS_ERR_OR_NULL(techpoint->pins_default)) {
 		ret = pinctrl_select_state(techpoint->pinctrl,
 					   techpoint->pins_default);
@@ -275,10 +285,13 @@ err_clk:
 static void __techpoint_power_off(struct techpoint *techpoint)
 {
 	int ret;
+	struct device *dev = &techpoint->client->dev;
 
 #if TECHPOINT_SHARING_POWER
 	return;
 #endif
+
+	dev_dbg(dev, "%s\n", __func__);
 
 	if (!IS_ERR(techpoint->reset_gpio))
 		gpiod_set_value_cansleep(techpoint->reset_gpio, 1);
@@ -290,7 +303,7 @@ static void __techpoint_power_off(struct techpoint *techpoint)
 		ret = pinctrl_select_state(techpoint->pinctrl,
 					   techpoint->pins_sleep);
 		if (ret < 0)
-			dev_err(&techpoint->client->dev, "could not set pins\n");
+			dev_dbg(dev, "could not set pins\n");
 	}
 
 	if (!IS_ERR(techpoint->power_gpio))
@@ -349,14 +362,14 @@ exit:
 	return ret;
 }
 
-static int techpoint_get_reso_dist(struct techpoint_video_modes *mode,
+static int techpoint_get_reso_dist(const struct techpoint_video_modes *mode,
 				   struct v4l2_mbus_framefmt *framefmt)
 {
 	return abs(mode->width - framefmt->width) +
 	       abs(mode->height - framefmt->height);
 }
 
-static struct techpoint_video_modes *
+static const struct techpoint_video_modes *
 techpoint_find_best_fit(struct techpoint *techpoint,
 			struct v4l2_subdev_format *fmt)
 {
@@ -377,15 +390,17 @@ techpoint_find_best_fit(struct techpoint *techpoint,
 		}
 	}
 
+	printk("============ in techpoint_find_best_fit cur_best_fit=%d\n", cur_best_fit);
+
 	return &techpoint->video_modes[cur_best_fit];
 }
 
 static int techpoint_set_fmt(struct v4l2_subdev *sd,
-			     struct v4l2_subdev_state *sd_state,
+			     struct v4l2_subdev_pad_config *cfg,
 			     struct v4l2_subdev_format *fmt)
 {
 	struct techpoint *techpoint = to_techpoint(sd);
-	struct techpoint_video_modes *mode;
+	const struct techpoint_video_modes *mode;
 
 	mutex_lock(&techpoint->mutex);
 
@@ -397,9 +412,12 @@ static int techpoint_set_fmt(struct v4l2_subdev *sd,
 	fmt->format.field = V4L2_FIELD_NONE;
 	fmt->format.colorspace = V4L2_COLORSPACE_SRGB;
 
+	printk("================== in techpoint_set_fmt\n");
+
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 #ifdef CONFIG_VIDEO_V4L2_SUBDEV_API
-		*v4l2_subdev_get_try_format(sd, sd_state, fmt->pad) = fmt->format;
+		printk("================== in techpoint_set_fmt V4L2_SUBDEV_FORMAT_TRY\n");
+		*v4l2_subdev_get_try_format(sd, cfg, fmt->pad) = fmt->format;
 #else
 		mutex_unlock(&techpoint->mutex);
 		return -ENOTTY;
@@ -416,17 +434,21 @@ static int techpoint_set_fmt(struct v4l2_subdev *sd,
 }
 
 static int techpoint_get_fmt(struct v4l2_subdev *sd,
-			     struct v4l2_subdev_state *sd_state,
+			     struct v4l2_subdev_pad_config *cfg,
 			     struct v4l2_subdev_format *fmt)
 {
 	struct techpoint *techpoint = to_techpoint(sd);
 	struct i2c_client *client = techpoint->client;
 	const struct techpoint_video_modes *mode = techpoint->cur_video_mode;
 
+	printk("============= in techpoint_get_fmt\n");
+
 	mutex_lock(&techpoint->mutex);
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+		printk("============= in techpoint_get_fmt V4L2_SUBDEV_FORMAT_TRY\n");
 #ifdef CONFIG_VIDEO_V4L2_SUBDEV_API
-		fmt->format = *v4l2_subdev_get_try_format(sd, sd_state, fmt->pad);
+		printk("============= in techpoint_get_fmt CONFIG_VIDEO_V4L2_SUBDEV_API\n");
+		fmt->format = *v4l2_subdev_get_try_format(sd, cfg, fmt->pad);
 #else
 		mutex_unlock(&techpoint->mutex);
 		return -ENOTTY;
@@ -436,6 +458,11 @@ static int techpoint_get_fmt(struct v4l2_subdev *sd,
 		fmt->format.height = mode->height;
 		fmt->format.code = mode->bus_fmt;
 		fmt->format.field = V4L2_FIELD_NONE;
+		printk("============= in techpoint_get_fmt width=%d, height=%d,  pad=%d\n", mode->width, mode->height, fmt->pad);
+		//if (fmt->pad < PAD_MAX && fmt->pad >= PAD0)
+		//	fmt->reserved[0] = mode->vc[fmt->pad];
+		//else
+		//	fmt->reserved[0] = mode->vc[PAD0];
 		if (fmt->pad < PAD_MAX) {
 			if (mode->channel_reso[fmt->pad] == TECHPOINT_S_RESO_SD)
 				fmt->format.field = V4L2_FIELD_INTERLACED;
@@ -452,7 +479,7 @@ static int techpoint_get_fmt(struct v4l2_subdev *sd,
 }
 
 static int techpoint_enum_mbus_code(struct v4l2_subdev *sd,
-				    struct v4l2_subdev_state *sd_state,
+				    struct v4l2_subdev_pad_config *cfg,
 				    struct v4l2_subdev_mbus_code_enum *code)
 {
 	struct techpoint *techpoint = to_techpoint(sd);
@@ -465,10 +492,13 @@ static int techpoint_enum_mbus_code(struct v4l2_subdev *sd,
 }
 
 static int techpoint_enum_frame_sizes(struct v4l2_subdev *sd,
-				      struct v4l2_subdev_state *sd_state,
+				      struct v4l2_subdev_pad_config *cfg,
 				      struct v4l2_subdev_frame_size_enum *fse)
 {
 	struct techpoint *techpoint = to_techpoint(sd);
+	struct i2c_client *client = techpoint->client;
+
+	dev_dbg(&client->dev, "%s:\n", __func__);
 
 	if (fse->index >= techpoint->video_modes_num)
 		return -EINVAL;
@@ -529,10 +559,10 @@ static __maybe_unused void techpoint_get_module_inf(struct techpoint *techpoint,
 						    struct rkmodule_inf *inf)
 {
 	memset(inf, 0, sizeof(*inf));
-	strscpy(inf->base.sensor, TECHPOINT_NAME, sizeof(inf->base.sensor));
-	strscpy(inf->base.module, techpoint->module_name,
+	strlcpy(inf->base.sensor, TECHPOINT_NAME, sizeof(inf->base.sensor));
+	strlcpy(inf->base.module, techpoint->module_name,
 		sizeof(inf->base.module));
-	strscpy(inf->base.lens, techpoint->len_name, sizeof(inf->base.lens));
+	strlcpy(inf->base.lens, techpoint->len_name, sizeof(inf->base.lens));
 }
 
 static __maybe_unused void
@@ -637,11 +667,8 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, inf);
-		if (!ret) {
+		if (!ret)
 			ret = copy_to_user(up, inf, sizeof(*inf));
-			if (ret)
-				ret = -EFAULT;
-		}
 		kfree(inf);
 		break;
 	case RKMODULE_AWB_CFG:
@@ -651,11 +678,9 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 			return ret;
 		}
 
-		if (copy_from_user(cfg, up, sizeof(*cfg))) {
-			kfree(cfg);
-			return -EFAULT;
-		}
-		ret = techpoint_ioctl(sd, cmd, cfg);
+		ret = copy_from_user(cfg, up, sizeof(*cfg));
+		if (!ret)
+			ret = techpoint_ioctl(sd, cmd, cfg);
 		kfree(cfg);
 		break;
 	case RKMODULE_GET_VC_FMT_INFO:
@@ -666,11 +691,8 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, vc_fmt_inf);
-		if (!ret) {
+		if (!ret)
 			ret = copy_to_user(up, vc_fmt_inf, sizeof(*vc_fmt_inf));
-			if (ret)
-				ret = -EFAULT;
-		}
 		kfree(vc_fmt_inf);
 		break;
 	case RKMODULE_GET_VC_HOTPLUG_INFO:
@@ -681,11 +703,8 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, vc_hp_inf);
-		if (!ret) {
+		if (!ret)
 			ret = copy_to_user(up, vc_hp_inf, sizeof(*vc_hp_inf));
-			if (ret)
-				ret = -EFAULT;
-		}
 		kfree(vc_hp_inf);
 		break;
 	case RKMODULE_GET_BT656_MBUS_INFO:
@@ -696,11 +715,8 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, bt565_inf);
-		if (!ret) {
+		if (!ret)
 			ret = copy_to_user(up, bt565_inf, sizeof(*bt565_inf));
-			if (ret)
-				ret = -EFAULT;
-		}
 		kfree(bt565_inf);
 		break;
 	case RKMODULE_GET_VICAP_RST_INFO:
@@ -711,12 +727,10 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, vicap_rst_inf);
-		if (!ret) {
-			ret = copy_to_user(up, vicap_rst_inf,
-					   sizeof(*vicap_rst_inf));
-			if (ret)
-				ret = -EFAULT;
-		}
+		if (!ret)
+			ret =
+			    copy_to_user(up, vicap_rst_inf,
+					 sizeof(*vicap_rst_inf));
 		kfree(vicap_rst_inf);
 		break;
 	case RKMODULE_SET_VICAP_RST_INFO:
@@ -726,10 +740,8 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 			return ret;
 		}
 
-		if (copy_from_user(vicap_rst_inf, up, sizeof(*vicap_rst_inf))) {
-			kfree(vicap_rst_inf);
-			return -EFAULT;
-		}
+		ret = copy_from_user(vicap_rst_inf, up, sizeof(*vicap_rst_inf));
+		if (!ret)
 			ret = techpoint_ioctl(sd, cmd, vicap_rst_inf);
 		kfree(vicap_rst_inf);
 		break;
@@ -741,19 +753,14 @@ static long techpoint_compat_ioctl32(struct v4l2_subdev *sd,
 		}
 
 		ret = techpoint_ioctl(sd, cmd, stream_seq);
-		if (!ret) {
+		if (!ret)
 			ret = copy_to_user(up, stream_seq, sizeof(*stream_seq));
-			if (ret)
-				return -EFAULT;
-		}
 		kfree(stream_seq);
 		break;
 	case RKMODULE_SET_QUICK_STREAM:
-		if (copy_from_user(&stream, up, sizeof(u32)))
-			return -EFAULT;
-		ret = techpoint_ioctl(sd, cmd, &stream);
-		if (ret)
-			ret = -EFAULT;
+		ret = copy_from_user(&stream, up, sizeof(u32));
+		if (!ret)
+			ret = techpoint_ioctl(sd, cmd, &stream);
 		break;
 	default:
 		ret = -ENOIOCTLCMD;
@@ -809,6 +816,26 @@ static int techpoint_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 }
 #endif
 
+static int techpoint_enum_frame_interval(struct v4l2_subdev *sd,
+	struct v4l2_subdev_state *sd_state,
+	struct v4l2_subdev_frame_interval_enum *fie)
+{
+	struct techpoint *techpoint = to_techpoint(sd);
+
+	if (fie->index >= techpoint->video_modes_num)
+		return -EINVAL;
+
+	printk("========== in techpoint_enum_frame_interval: fie->index=%d\n", fie->index);
+
+	fie->code = techpoint->video_modes[fie->index].bus_fmt;
+	fie->width = techpoint->video_modes[fie->index].width;
+	fie->height = techpoint->video_modes[fie->index].height;
+	fie->interval = techpoint->video_modes[fie->index].max_fps;
+
+	printk("=========== fie->width:%d fie->height:%d fie->interval:%d\n", fie->width, fie->height, fie->interval);
+	return 0;
+}
+
 #ifdef CONFIG_VIDEO_V4L2_SUBDEV_API
 static const struct v4l2_subdev_internal_ops techpoint_internal_ops = {
 	.open = techpoint_open,
@@ -824,6 +851,7 @@ static const struct v4l2_subdev_video_ops techpoint_video_ops = {
 static const struct v4l2_subdev_pad_ops techpoint_subdev_pad_ops = {
 	.enum_mbus_code = techpoint_enum_mbus_code,
 	.enum_frame_size = techpoint_enum_frame_sizes,
+	.enum_frame_interval = techpoint_enum_frame_interval,
 	.get_fmt = techpoint_get_fmt,
 	.set_fmt = techpoint_set_fmt,
 	.get_mbus_config = techpoint_g_mbus_config,
@@ -853,8 +881,6 @@ static const struct of_device_id techpoint_of_match[] = {
 	{ .compatible = "techpoint,tp2855" },
 	{ .compatible = "techpoint,tp2815" },
 	{ .compatible = "techpoint,tp9930" },
-	{ .compatible = "techpoint,tp9950" },
-	{ .compatible = "techpoint,tp9951" },
 	{ },
 };
 
@@ -1200,9 +1226,7 @@ static int techpoint_audio_dt_parse(struct techpoint *techpoint)
 			struct device_node *np;
 			int i, count;
 
-			count = of_count_phandle_with_args(node,
-							   "techpoint,audio-in-cascade-slaves",
-							   NULL);
+			count = of_count_phandle_with_args(node, "techpoint,audio-in-cascade-slaves", NULL);
 			if (count < 0 || count > MAX_SLAVES)
 				return -EINVAL;
 
@@ -1291,6 +1315,7 @@ static int techpoint_audio_probe(struct techpoint *techpoint)
 	}
 
 	if (techpoint->chip_id == CHIP_TP9930) {
+
 		techpoint_write_reg(techpoint->client, 0x40, 0x00);
 		for (i = 0; i < 0xff; i++)
 			techpoint_write_reg(techpoint->client, i, 0xbb);
@@ -1363,7 +1388,7 @@ static int techpoint_probe(struct i2c_client *client,
 	struct techpoint *techpoint;
 	struct v4l2_subdev *sd;
 	__maybe_unused char facing[2];
-	int ret = 0, index;
+	int ret, index;
 
 	dev_info(dev, "driver version: %02x.%02x.%02x",
 		 DRIVER_VERSION >> 16,
@@ -1461,7 +1486,7 @@ err_destroy_mutex:
 	return ret;
 }
 
-static void techpoint_remove(struct i2c_client *client)
+static int techpoint_remove(struct i2c_client *client)
 {
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct techpoint *techpoint = to_techpoint(sd);
@@ -1477,6 +1502,8 @@ static void techpoint_remove(struct i2c_client *client)
 	if (!pm_runtime_status_suspended(&client->dev))
 		__techpoint_power_off(techpoint);
 	pm_runtime_set_suspended(&client->dev);
+
+	return 0;
 }
 
 static struct i2c_driver techpoint_i2c_driver = {
@@ -1505,4 +1532,4 @@ module_exit(sensor_mod_exit);
 
 MODULE_AUTHOR("Vicent Chi <vicent.chi@rock-chips.com>");
 MODULE_DESCRIPTION("Techpoint decoder driver");
-MODULE_LICENSE("GPL");
+MODULE_LICENSE("GPL v2");

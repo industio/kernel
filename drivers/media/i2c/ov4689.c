@@ -774,10 +774,10 @@ static void ov4689_get_module_inf(struct ov4689 *ov4689,
 				  struct rkmodule_inf *inf)
 {
 	memset(inf, 0, sizeof(*inf));
-	strscpy(inf->base.sensor, OV4689_NAME, sizeof(inf->base.sensor));
-	strscpy(inf->base.module, ov4689->module_name,
+	strlcpy(inf->base.sensor, OV4689_NAME, sizeof(inf->base.sensor));
+	strlcpy(inf->base.module, ov4689->module_name,
 		sizeof(inf->base.module));
-	strscpy(inf->base.lens, ov4689->len_name, sizeof(inf->base.lens));
+	strlcpy(inf->base.lens, ov4689->len_name, sizeof(inf->base.lens));
 }
 
 static int ov4689_set_hdrae(struct ov4689 *ov4689,

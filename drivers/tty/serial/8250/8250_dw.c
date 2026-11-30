@@ -35,7 +35,10 @@
 #else
 #include "8250_dwlib.h"
 #endif
-
+#if RS485_USE_GPIO_CTRL
+#include <linux/gpio.h>
+#include <linux/of_gpio.h> 
+#endif
 /* Offsets for the DesignWare specific registers */
 #define DW_UART_USR	0x1f /* UART Status Register */
 #define DW_UART_DMASA	0xa8 /* DMA Software Ack */
@@ -573,6 +576,10 @@ static int dw8250_probe(struct platform_device *pdev)
 	int irq;
 	int err;
 	u32 val;
+#if RS485_USE_GPIO_CTRL
+	char label_str[20] = {0};
+	struct device_node *np = pdev->dev.of_node;
+#endif
 
 	regs = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	if (!regs)
@@ -612,6 +619,21 @@ static int dw8250_probe(struct platform_device *pdev)
 	p->private_data = &data->data;
 #ifdef CONFIG_ARCH_ROCKCHIP
 	data->irq	= irq;
+#endif
+#if RS485_USE_GPIO_CTRL
+	if(of_find_property(np, "rs485-txen-gpio", NULL)){
+		uart.txen_gpio = of_get_named_gpio(np, "rs485-txen-gpio", 0);
+		if(gpio_is_valid(uart.txen_gpio)){
+			snprintf(label_str, sizeof(label_str), "rs485-txen-%d", uart.txen_gpio);
+			err = devm_gpio_request_one(dev, uart.txen_gpio, GPIOF_OUT_INIT_LOW, label_str);
+			if (err != 0)
+				dev_err(dev, "Failed to request GPIO%d: %d\n", uart.txen_gpio, err);
+			uart.txen_delay_after_send = 1;
+		}else
+			uart.txen_gpio = -1;	
+	}else{
+		uart.txen_gpio = -1;
+	}
 #endif
 
 	data->uart_16550_compatible = device_property_read_bool(dev,

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Copyright (c) 2024 Rockchip Electronics Co., Ltd.
+ *
+ */
+
+#include "rk3576.dtsi"
+#include "ido-evb7608_v1b.dtsi"
+#include "ido-evb7608-v1a-cam-dphy0.dtsi"
+#include "rk3576-linux.dtsi"
+
+/ {
+	model = "Industio EVB7608 V1 Board";
+	compatible = "rockchip,Industio-EVB7608V1-VS1.0.0-250424", "rockchip,rk3576";
+};

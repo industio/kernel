@@ -37,6 +37,9 @@
 #include <asm/irq.h>
 
 #include "8250.h"
+#if RS485_USE_GPIO_CTRL
+#include <linux/gpio.h>
+#endif
 
 /* Nuvoton NPCM timeout register */
 #define UART_NPCM_TOR          7
@@ -324,6 +327,204 @@ static const struct serial8250_config uart_config[] = {
 #endif
 };
 
+#if RS485_USE_GPIO_CTRL
+
+#define PORT_NUM_MAX 16		//Define the maximum number of ports
+
+#define CLASS_NAME_FORMAT "ido_ttyS%d"
+
+struct ido_rs485_mode_class_tag{
+	struct class *class;
+	char port_name[20];
+	uint8_t txen_ctl_enable;
+};
+
+static struct ido_rs485_mode_class_tag ido_rs485_mode_class[PORT_NUM_MAX];
+
+#define UART_IS_RS485_MODE(p)	gpio_is_valid(p->txen_gpio)
+#define RS485_TX_ENABLE(p)		gpio_set_value(p->txen_gpio, 1)
+#define RS485_TX_DISABLE(p)		gpio_set_value(p->txen_gpio, 0)
+
+#define RS485_MODE_IS_ENABLE(p) (ido_rs485_mode_class[serial_index(&p->port)].txen_ctl_enable)
+
+static void start_485_stop_tx_hrtimer_us(struct hrtimer *hrt, unsigned long usec)
+{
+	long sec;
+	long nsec;
+	ktime_t t;
+	int ret;
+
+	ret = hrtimer_cancel(hrt);
+
+	sec = usec / 1000000;
+	nsec = (usec % 1000000) * 1000;
+	t= ktime_set(sec, nsec);
+
+	hrtimer_start(hrt, t, HRTIMER_MODE_REL);
+}
+
+
+static enum hrtimer_restart serial8250_485_timer_handle_stop_tx(struct hrtimer *t)
+{
+	struct uart_8250_port *up;
+	unsigned long flags;
+	struct uart_port *port;
+
+	up = container_of(t, struct uart_8250_port, rs485_stop_tx_timer);
+	port = &up->port;
+		
+	spin_lock_irqsave(&port->lock, flags);
+	if(up->tx_status == RS485_TX_DELAYING){
+		up->tx_status = RS485_TX_STOPING;
+		RS485_TX_DISABLE(up);
+		//clear recive fifo 
+		//serial_out(up, UART_FCR, UART_FCR_ENABLE_FIFO | UART_FCR_CLEAR_RCVR);
+		up->tx_status = RS485_TX_IDLE;
+	}
+	spin_unlock_irqrestore(&port->lock, flags);
+
+
+	return HRTIMER_NORESTART;
+}
+
+int serial8250_485_hrtimer_init(struct uart_8250_port *p)
+{
+	if (UART_IS_RS485_MODE(p)) {
+		hrtimer_init(&p->rs485_stop_tx_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+		p->rs485_stop_tx_timer.function = &serial8250_485_timer_handle_stop_tx;
+	}
+
+	return 0;
+}
+
+void serial8250_485_hrtimer_destroy(struct uart_8250_port *p)
+{
+	hrtimer_cancel(&p->rs485_stop_tx_timer);
+}
+
+static void handle_485_txde_after_send(struct uart_8250_port *param)
+{
+	struct uart_8250_port *up;
+	struct uart_port *port;
+	tcflag_t c_cflag;
+	unsigned int baud;
+	int bit_width;
+	int c_total_len;
+	int c_data_bit;
+	int c_stop_bit=0;
+	int c_parity_bit=0;
+
+	up = (struct uart_8250_port *)param;
+	port = &up->port;
+
+	baud = uart_get_baud_rate(port, &port->state->port.tty->termios, NULL, 1200, 1500000);
+	c_cflag = port->state->port.tty->termios.c_cflag;
+
+	switch (c_cflag & CSIZE) {
+	case CS5:
+		c_data_bit = 5;
+		break;
+	case CS6:
+		c_data_bit = 6;
+		break;
+	case CS7:
+		c_data_bit = 7;
+		break;
+	default:
+	case CS8:
+		c_data_bit = 8;
+		break;
+	}
+
+	if (c_cflag & CSTOPB)
+		c_stop_bit = 1;
+
+	if (c_cflag & PARENB)
+		c_parity_bit = 1;
+
+
+	c_total_len = 1 + c_data_bit + c_stop_bit + c_parity_bit;
+	//c_total_len = c_data_bit + c_stop_bit + c_parity_bit;
+	bit_width = (c_total_len * 1100000)/ baud;
+	//bit_width = (bit_width > 50) ? (bit_width - 50) : 0; // Measured delay value is 50 us
+	up->txen_delay_after_send = bit_width;
+	
+	if(up->txen_delay_after_send < 10){
+		udelay(up->txen_delay_after_send);
+		gpio_set_value(up->txen_gpio, 0);
+	}else{
+		#if RS485_USE_GPIO_CTRL
+			start_485_stop_tx_hrtimer_us(&up->rs485_stop_tx_timer, up->txen_delay_after_send);
+			up->tx_status = RS485_TX_DELAYING;
+		#endif
+	}
+}
+
+static ssize_t rs485_mode_show(struct class *cls,
+				 struct class_attribute *attr,
+				 char *buf)
+{
+	int index;
+	sscanf(cls->name,CLASS_NAME_FORMAT,&index);
+	if(ido_rs485_mode_class[index].txen_ctl_enable)
+		return sprintf(buf,"enable\n");
+	else
+		return sprintf(buf,"disable\n");
+}
+
+static ssize_t rs485_mode_store(struct class *cls,
+				  struct class_attribute *attr,
+				  const char *buf, size_t count)
+{
+	#define DATA_LEN 2
+	uint8_t data[DATA_LEN];
+	int index;
+	uint8_t enable;
+	int i;
+	
+	if (count == DATA_LEN) {	
+		char *buf_ptr;
+		buf_ptr = (char *)buf;
+		       
+		for(i=0;i<DATA_LEN;i++)
+			data[i]=*buf_ptr++;		
+		
+		sscanf(data,"%hhd",&enable);
+
+		sscanf(cls->name,CLASS_NAME_FORMAT,&index);
+		ido_rs485_mode_class[index].txen_ctl_enable = enable;
+	} else {
+		printk("read len:%ld, The write value must be 0 or 1, length is 2 byte\n",count);
+		return -1;
+	}		
+	return count;
+}
+
+static CLASS_ATTR_RW(rs485_mode);
+
+int serial8250_485_class_attr_create(struct uart_8250_port *p)
+{
+	
+	int ret;
+	int index = serial_index(&p->port);
+
+	if (UART_IS_RS485_MODE(p)) {
+		ido_rs485_mode_class[index].txen_ctl_enable = 1;
+		snprintf(ido_rs485_mode_class[index].port_name,19,CLASS_NAME_FORMAT,serial_index(&p->port));
+		ido_rs485_mode_class[index].class = class_create(THIS_MODULE, ido_rs485_mode_class[index].port_name);
+			if (ido_rs485_mode_class[index].class == NULL) {
+				printk(KERN_ERR "ido_485 class node register failed\n");		
+			} else {
+				ret =  class_create_file(ido_rs485_mode_class[index].class, &class_attr_rs485_mode);
+				if (ret)
+					printk("Fail to create class %s.\n",ido_rs485_mode_class[index].port_name);
+			}
+	}
+
+	return 0;
+}
+
+#endif
 /* Uart divisor latch read */
 static int default_serial_dl_read(struct uart_8250_port *up)
 {
@@ -1389,6 +1590,9 @@ static void autoconfig_irq(struct uart_8250_port *up)
 		inb_p(ICP);
 	}
 
+	if (uart_console(port))
+		console_lock();
+
 	/* forget possible initially masked and pending IRQ */
 	probe_irq_off(probe_irq_on());
 	save_mcr = serial8250_in_MCR(up);
@@ -1418,6 +1622,9 @@ static void autoconfig_irq(struct uart_8250_port *up)
 
 	if (port->flags & UPF_FOURPORT)
 		outb_p(save_ICP, ICP);
+
+	if (uart_console(port))
+		console_unlock();
 
 	port->irq = (irq > 0) ? irq : 0;
 }
@@ -1545,9 +1752,14 @@ static inline void __stop_tx(struct uart_8250_port *p)
 
 		__stop_tx_rs485(p, stop_delay);
 	}
-
+#if RS485_USE_GPIO_CTRL
+		if( !RS485_MODE_IS_ENABLE(p) || !UART_IS_RS485_MODE(p) ){
+#endif	
 	if (serial8250_clear_THRI(p))
 		serial8250_rpm_put_tx(p);
+#if RS485_USE_GPIO_CTRL
+		}
+#endif	
 }
 
 static void serial8250_stop_tx(struct uart_port *port)
@@ -1579,6 +1791,15 @@ static inline void __start_tx(struct uart_port *port)
 		return;
 #endif
 
+#if RS485_USE_GPIO_CTRL
+	if (up->ier & UART_IER_THRI) {
+		up->ier &= ~UART_IER_THRI;
+#ifdef CONFIG_ARCH_ROCKCHIP
+		up->ier &= ~UART_IER_PTIME;
+#endif
+		serial_out(up, UART_IER, up->ier);
+	}
+#endif
 	if (serial8250_set_THRI(up)) {
 		if (up->bugs & UART_BUG_TXEN) {
 			u16 lsr = serial_lsr_in(up);
@@ -1682,6 +1903,17 @@ static void serial8250_start_tx(struct uart_port *port)
 
 	if (!port->x_char && uart_circ_empty(&port->state->xmit))
 		return;
+
+
+#if RS485_USE_GPIO_CTRL
+	if (RS485_MODE_IS_ENABLE(up) && UART_IS_RS485_MODE(up)) {
+		while(up->tx_status == RS485_TX_STOPING){
+			printk("FU:%s-%d wait tx_status\n",__func__, __LINE__);
+		}
+		up->tx_status = RS485_TX_SENDING;
+		RS485_TX_ENABLE(up);
+	}
+#endif
 
 	serial8250_rpm_get_tx(up);
 
@@ -1952,8 +2184,29 @@ int serial8250_handle_irq(struct uart_port *port, unsigned int iir)
 	unsigned long flags;
 	u16 status;
 
-	if (iir & UART_IIR_NO_INT)
+	if (iir & UART_IIR_NO_INT){
+		#if RS485_USE_GPIO_CTRL
+			if(RS485_MODE_IS_ENABLE(up) && UART_IS_RS485_MODE(up) && gpio_get_value(up->txen_gpio)){
+				unsigned char usr;
+				unsigned char iir;
+
+				usr = serial_in(up, 0x1F);
+				iir = serial_in(up, UART_IIR);
+				//printk("FU:%s-%d, IIR:0x%X, USR:0x%X\n",__func__, __LINE__, iir,usr);
+				if(((usr & 0x06)== 0x06)){  //Transmit FIFO EMPTY
+					up->ier &= ~UART_IER_THRI;
+			#ifdef CONFIG_ARCH_ROCKCHIP
+					up->ier &= ~UART_IER_PTIME;
+			#endif
+					serial_out(up, UART_IER, up->ier);
+					serial8250_rpm_put_tx(up);
+					
+					handle_485_txde_after_send(up);
+				}
+			}
+		#endif
 		return 0;
+	}
 
 	spin_lock_irqsave(&port->lock, flags);
 
@@ -2258,6 +2511,12 @@ int serial8250_do_startup(struct uart_port *port)
 	unsigned char iir;
 	int retval;
 	u16 lsr;
+
+#if RS485_USE_GPIO_CTRL
+	if(UART_IS_RS485_MODE(up)){
+		RS485_TX_DISABLE(up);
+	}
+#endif
 
 	if (!port->fifosize)
 		port->fifosize = uart_config[port->type].fifo_size;
@@ -2601,10 +2860,20 @@ EXPORT_SYMBOL_GPL(serial8250_do_shutdown);
 
 static void serial8250_shutdown(struct uart_port *port)
 {
+#if RS485_USE_GPIO_CTRL	
+	struct uart_8250_port *up = up_to_u8250p(port);
+#endif
+
 	if (port->shutdown)
 		port->shutdown(port);
 	else
 		serial8250_do_shutdown(port);
+	
+#if RS485_USE_GPIO_CTRL
+	if(UART_IS_RS485_MODE(up)){
+		RS485_TX_DISABLE(up);
+	}
+#endif
 }
 
 /* Nuvoton NPCM UARTs have a custom divisor calculation */
@@ -2693,8 +2962,11 @@ static unsigned char serial8250_compute_lcr(struct uart_8250_port *up,
 
 	if (c_cflag & CSTOPB)
 		cval |= UART_LCR_STOP;
-	if (c_cflag & PARENB)
+	if (c_cflag & PARENB) {
 		cval |= UART_LCR_PARITY;
+		if (up->bugs & UART_BUG_PARITY)
+			up->fifo_bug = true;
+	}
 	if (!(c_cflag & PARODD))
 		cval |= UART_LCR_EPAR;
 	if (c_cflag & CMSPAR)
@@ -2869,7 +3141,8 @@ serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 	up->lcr = cval;					/* Save computed LCR */
 
 	if (up->capabilities & UART_CAP_FIFO && port->fifosize > 1) {
-		if (baud < 2400 && !up->dma) {
+		/* NOTE: If fifo_bug is not set, a user can set RX_trigger. */
+		if ((baud < 2400 && !up->dma) || up->fifo_bug) {
 			up->fcr &= ~UART_FCR_TRIGGER_MASK;
 			up->fcr |= UART_FCR_TRIGGER_1;
 		}
@@ -2959,7 +3232,12 @@ serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 	serial8250_set_divisor(port, baud, quot, frac);
 
 #ifdef CONFIG_ARCH_ROCKCHIP
-	up->fcr = UART_FCR_ENABLE_FIFO | UART_FCR_T_TRIG_10 | UART_FCR_R_TRIG_10;
+#if RS485_USE_GPIO_CTRL
+	if(UART_IS_RS485_MODE(up))  //configures FCR tx_empty_trigger as FIFO empty
+		up->fcr = UART_FCR_ENABLE_FIFO | UART_FCR_T_TRIG_00 | UART_FCR_R_TRIG_10;
+	else
+#endif
+		up->fcr = UART_FCR_ENABLE_FIFO | UART_FCR_T_TRIG_10 | UART_FCR_R_TRIG_10;
 	/*
 	 * LCR DLAB must be set to enable 64-byte FIFO mode. If the FCR
 	 * is written without DLAB set, this mode will be disabled.
@@ -3241,7 +3519,8 @@ static int do_set_rxtrig(struct tty_port *port, unsigned char bytes)
 	struct uart_8250_port *up = up_to_u8250p(uport);
 	int rxtrig;
 
-	if (!(up->capabilities & UART_CAP_FIFO) || uport->fifosize <= 1)
+	if (!(up->capabilities & UART_CAP_FIFO) || uport->fifosize <= 1 ||
+	    up->fifo_bug)
 		return -EINVAL;
 
 	rxtrig = bytes_to_fcr_rxtrig(up, bytes);
@@ -3341,6 +3620,12 @@ static void serial8250_config_port(struct uart_port *port, int flags)
 
 	register_dev_spec_attr_grp(up);
 	up->fcr = uart_config[up->port.type].fcr;
+
+#if RS485_USE_GPIO_CTRL
+	//Add class node creation to determine whether txen_gpio exists
+	serial8250_485_class_attr_create(up);
+	serial8250_485_hrtimer_init(up);
+#endif
 }
 
 static int

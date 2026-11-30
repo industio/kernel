@@ -31,6 +31,10 @@ static void hci_cmd_sync_complete(struct hci_dev *hdev, u8 result, u16 opcode,
 	hdev->req_result = result;
 	hdev->req_status = HCI_REQ_DONE;
 
+	/* Free the request command so it is not used as response */
+	kfree_skb(hdev->req_skb);
+	hdev->req_skb = NULL;
+
 	if (skb) {
 		struct sock *sk = hci_skb_sk(skb);
 
@@ -38,7 +42,7 @@ static void hci_cmd_sync_complete(struct hci_dev *hdev, u8 result, u16 opcode,
 		if (sk)
 			sock_put(sk);
 
-		hdev->req_skb = skb_get(skb);
+		hdev->req_rsp = skb_get(skb);
 	}
 
 	wake_up_interruptible(&hdev->req_wait_q);
@@ -186,8 +190,8 @@ struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
 
 	hdev->req_status = 0;
 	hdev->req_result = 0;
-	skb = hdev->req_skb;
-	hdev->req_skb = NULL;
+	skb = hdev->req_rsp;
+	hdev->req_rsp = NULL;
 
 	bt_dev_dbg(hdev, "end: err %d", err);
 
@@ -195,12 +199,6 @@ struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
 		kfree_skb(skb);
 		return ERR_PTR(err);
 	}
-
-	/* If command return a status event skb will be set to NULL as there are
-	 * no parameters.
-	 */
-	if (!skb)
-		return ERR_PTR(-ENODATA);
 
 	return skb;
 }
@@ -251,17 +249,19 @@ int __hci_cmd_sync_status_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
 	u8 status;
 
 	skb = __hci_cmd_sync_sk(hdev, opcode, plen, param, event, timeout, sk);
-
-	/* If command return a status event, skb will be set to -ENODATA */
-	if (skb == ERR_PTR(-ENODATA))
-		return 0;
-
 	if (IS_ERR(skb)) {
 		if (!event)
 			bt_dev_err(hdev, "Opcode 0x%4.4x failed: %ld", opcode,
 				   PTR_ERR(skb));
 		return PTR_ERR(skb);
 	}
+
+	/* If command return a status event skb will be set to NULL as there are
+	 * no parameters, in case of failure IS_ERR(skb) would have be set to
+	 * the actual error would be found with PTR_ERR(skb).
+	 */
+	if (!skb)
+		return 0;
 
 	status = skb->data[0];
 
@@ -278,19 +278,6 @@ int __hci_cmd_sync_status(struct hci_dev *hdev, u16 opcode, u32 plen,
 					NULL);
 }
 EXPORT_SYMBOL(__hci_cmd_sync_status);
-
-int hci_cmd_sync_status(struct hci_dev *hdev, u16 opcode, u32 plen,
-			const void *param, u32 timeout)
-{
-	int err;
-
-	hci_req_sync_lock(hdev);
-	err = __hci_cmd_sync_status(hdev, opcode, plen, param, timeout);
-	hci_req_sync_unlock(hdev);
-
-	return err;
-}
-EXPORT_SYMBOL(hci_cmd_sync_status);
 
 static void hci_cmd_sync_work(struct work_struct *work)
 {
@@ -760,12 +747,15 @@ int hci_update_eir_sync(struct hci_dev *hdev)
 {
 	struct hci_cp_write_eir cp;
 
-	bt_dev_err(hdev, "hci_update_eir_sync power: %d|%p", hdev_is_powered(hdev), &hdev->uuids);
+	bt_dev_dbg(hdev, "");
 
 	if (!hdev_is_powered(hdev))
 		return 0;
 
 	if (!lmp_ext_inq_capable(hdev))
+		return 0;
+
+	if (!hci_dev_test_flag(hdev, HCI_SSP_ENABLED))
 		return 0;
 
 	if (hci_dev_test_flag(hdev, HCI_SERVICE_CACHE))
@@ -799,7 +789,7 @@ int hci_update_class_sync(struct hci_dev *hdev)
 {
 	u8 cod[3];
 
-	bt_dev_err(hdev, "hci_update_class_sync power: %d", hdev_is_powered(hdev));
+	bt_dev_dbg(hdev, "");
 
 	if (!hdev_is_powered(hdev))
 		return 0;
@@ -816,8 +806,6 @@ int hci_update_class_sync(struct hci_dev *hdev)
 
 	if (hci_dev_test_flag(hdev, HCI_LIMITED_DISCOVERABLE))
 		cod[1] |= 0x20;
-	
-	bt_dev_err(hdev, "hci_update_class_sync dev_class: %d", memcmp(cod, hdev->dev_class, 3));
 
 	if (memcmp(cod, hdev->dev_class, 3) == 0)
 		return 0;
@@ -915,8 +903,6 @@ int hci_update_random_address_sync(struct hci_dev *hdev, bool require_privacy,
 				   bool rpa, u8 *own_addr_type)
 {
 	int err;
-	
-	bdaddr_t static_addr;
 
 	/* If privacy is enabled use a resolvable private address. If
 	 * current RPA has expired or there is something else than
@@ -2838,27 +2824,6 @@ static int hci_passive_scan_sync(struct hci_dev *hdev)
 	 */
 	filter_policy = hci_update_accept_list_sync(hdev);
 
-	/* If suspended and filter_policy set to 0x00 (no acceptlist) then
-	 * passive scanning cannot be started since that would require the host
-	 * to be woken up to process the reports.
-	 */
-	if (hdev->suspended && !filter_policy) {
-		/* Check if accept list is empty then there is no need to scan
-		 * while suspended.
-		 */
-		if (list_empty(&hdev->le_accept_list))
-			return 0;
-
-		/* If there are devices is the accept_list that means some
-		 * devices could not be programmed which in non-suspended case
-		 * means filter_policy needs to be set to 0x00 so the host needs
-		 * to filter, but since this is treating suspended case we
-		 * can ignore device needing host to filter to allow devices in
-		 * the acceptlist to be able to wakeup the system.
-		 */
-		filter_policy = 0x01;
-	}
-
 	/* When the controller is using random resolvable addresses and
 	 * with that having LE privacy enabled, then controllers with
 	 * Extended Scanner Filter Policies support can now enable support
@@ -2881,20 +2846,6 @@ static int hci_passive_scan_sync(struct hci_dev *hdev)
 	} else if (hci_is_adv_monitoring(hdev)) {
 		window = hdev->le_scan_window_adv_monitor;
 		interval = hdev->le_scan_int_adv_monitor;
-
-		/* Disable duplicates filter when scanning for advertisement
-		 * monitor for the following reasons.
-		 *
-		 * For HW pattern filtering (ex. MSFT), Realtek and Qualcomm
-		 * controllers ignore RSSI_Sampling_Period when the duplicates
-		 * filter is enabled.
-		 *
-		 * For SW pattern filtering, when we're not doing interleaved
-		 * scanning, it is necessary to disable duplicates filter,
-		 * otherwise hosts can only receive one advertisement and it's
-		 * impossible to know if a peer is still in range.
-		 */
-		filter_dups = LE_SCAN_FILTER_DUP_DISABLE;
 	} else {
 		window = hdev->le_scan_window;
 		interval = hdev->le_scan_interval;
@@ -4938,6 +4889,11 @@ int hci_dev_open_sync(struct hci_dev *hdev)
 			hdev->sent_cmd = NULL;
 		}
 
+		if (hdev->req_skb) {
+			kfree_skb(hdev->req_skb);
+			hdev->req_skb = NULL;
+		}
+
 		clear_bit(HCI_RUNNING, &hdev->flags);
 		hci_sock_dev_event(hdev, HCI_DEV_CLOSE);
 
@@ -5099,6 +5055,12 @@ int hci_dev_close_sync(struct hci_dev *hdev)
 		hdev->sent_cmd = NULL;
 	}
 
+	/* Drop last request */
+	if (hdev->req_skb) {
+		kfree_skb(hdev->req_skb);
+		hdev->req_skb = NULL;
+	}
+
 	clear_bit(HCI_RUNNING, &hdev->flags);
 	hci_sock_dev_event(hdev, HCI_DEV_CLOSE);
 
@@ -5246,10 +5208,7 @@ int hci_stop_discovery_sync(struct hci_dev *hdev)
 		if (!e)
 			return 0;
 
-		/* Ignore cancel errors since it should interfere with stopping
-		 * of the discovery.
-		 */
-		hci_remote_name_cancel_sync(hdev, &e->data.bdaddr);
+		return hci_remote_name_cancel_sync(hdev, &e->data.bdaddr);
 	}
 
 	return 0;
@@ -5294,22 +5253,27 @@ static int hci_disconnect_sync(struct hci_dev *hdev, struct hci_conn *conn,
 }
 
 static int hci_le_connect_cancel_sync(struct hci_dev *hdev,
-				      struct hci_conn *conn)
+				      struct hci_conn *conn, u8 reason)
 {
+	/* Return reason if scanning since the connection shall probably be
+	 * cleanup directly.
+	 */
 	if (test_bit(HCI_CONN_SCANNING, &conn->flags))
-		return 0;
+		return reason;
 
-	if (test_and_set_bit(HCI_CONN_CANCEL, &conn->flags))
+	if (conn->role == HCI_ROLE_SLAVE ||
+	    test_and_set_bit(HCI_CONN_CANCEL, &conn->flags))
 		return 0;
 
 	return __hci_cmd_sync_status(hdev, HCI_OP_LE_CREATE_CONN_CANCEL,
 				     0, NULL, HCI_CMD_TIMEOUT);
 }
 
-static int hci_connect_cancel_sync(struct hci_dev *hdev, struct hci_conn *conn)
+static int hci_connect_cancel_sync(struct hci_dev *hdev, struct hci_conn *conn,
+				   u8 reason)
 {
 	if (conn->type == LE_LINK)
-		return hci_le_connect_cancel_sync(hdev, conn);
+		return hci_le_connect_cancel_sync(hdev, conn, reason);
 
 	if (hdev->hci_ver < BLUETOOTH_VER_1_2)
 		return 0;
@@ -5362,9 +5326,11 @@ int hci_abort_conn_sync(struct hci_dev *hdev, struct hci_conn *conn, u8 reason)
 	case BT_CONFIG:
 		return hci_disconnect_sync(hdev, conn, reason);
 	case BT_CONNECT:
-		err = hci_connect_cancel_sync(hdev, conn);
+		err = hci_connect_cancel_sync(hdev, conn, reason);
 		/* Cleanup hci_conn object if it cannot be cancelled as it
-		 * likelly means the controller and host stack are out of sync.
+		 * likelly means the controller and host stack are out of sync
+		 * or in case of LE it was still scanning so it can be cleanup
+		 * safely.
 		 */
 		if (err) {
 			hci_dev_lock(hdev);
@@ -6279,7 +6245,7 @@ int hci_le_create_conn_sync(struct hci_dev *hdev, struct hci_conn *conn)
 
 done:
 	if (err == -ETIMEDOUT)
-		hci_le_connect_cancel_sync(hdev, conn);
+		hci_le_connect_cancel_sync(hdev, conn, 0x00);
 
 	/* Re-enable advertising after the connection attempt is finished. */
 	hci_resume_advertising_sync(hdev);
@@ -6324,8 +6290,6 @@ int hci_get_random_address(struct hci_dev *hdev, bool require_privacy,
 			   u8 *own_addr_type, bdaddr_t *rand_addr)
 {
 	int err;
-	
-	bdaddr_t static_addr;
 
 	bacpy(rand_addr, BDADDR_ANY);
 
@@ -6389,12 +6353,7 @@ int hci_get_random_address(struct hci_dev *hdev, bool require_privacy,
 	}
 
 	/* No privacy so use a public address. */
-	
-	bacpy(&static_addr, &hdev->bdaddr);
-	err = hci_set_random_addr_sync(hdev, &hdev->bdaddr);
-	if (err)
-		return err;
-	*own_addr_type = ADDR_LE_DEV_RANDOM;
+	*own_addr_type = ADDR_LE_DEV_PUBLIC;
 
 	return 0;
 }
