@@ -659,3 +659,7 @@
 &vp0 {
 	status = "okay";
 };
+
+&wdt {
+	status = "okay";
+};
